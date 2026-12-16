@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userPath());
+    }
+
+    function isAdmin() {
+      return hasUserDoc() && get(userPath()).data.role == 'admin';
+    }
+
+    // Blocked / suspended users cannot write anything.
+    function isActive() {
+      return hasUserDoc() && get(userPath()).data.status == 'active';
+    }
+
+    // Email/password users must verify their email to create listings or rent requests.
+    // Google sign-ins are verified by Google, so their token already has email_verified = true.
+    function isVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    // Photos are base64 data URIs; keep docs far below Firestore's 1MB limit.
+    function validBookMedia() {
+      return request.resource.data.thumbnail is string
+        && request.resource.data.thumbnail.size() <= 40000
+        && request.resource.data.imageCount is int
+        && request.resource.data.imageCount >= 0
+        && request.resource.data.imageCount <= 3;
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+
+      // First-login profile creation: always a plain active user.
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'user'
+        && request.resource.data.status == 'active';
+
+      // Users may edit their own profile but never role / status / createdAt.
+      allow update: if isAdmin()
+        || (isActive()
+            && request.auth.uid == uid
+            && !changedKeys().hasAny(['role', 'status', 'createdAt']));
+
+      // Admin, or the user deleting their own account (Play Store requirement).
+      allow delete: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+    }
+
+    // ---------- categories & banners ----------
+    match /categories/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Operator contact details (settings/app).
+    match /settings/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /banners/{id} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin()
+        && (request.resource == null || request.resource.data.image.size() <= 400000);
+    }
+
+    // ---------- books ----------
+    match /books/{bookId} {
+      function isOwner() {
+        return isSignedIn() && resource.data.ownerId == request.auth.uid;
+      }
+
+      // List queries must filter on status == 'approved' or ownerId == uid for this to pass.
+      allow read: if isSignedIn()
+        && (resource.data.status == 'approved' || isOwner() || isAdmin());
+
+      allow create: if isActive()
+        && isVerified()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.isFeatured == false
+        && request.resource.data.views == 0
+        && request.resource.data.isRented == false
+        && validBookMedia();
+
+      allow update: if isAdmin()
+        // Owner edit: cannot touch moderation/system fields; status may only move to 'sold'.
+        || (isActive()
+            && isOwner()
+            && !changedKeys().hasAny(['ownerId', 'isFeatured', 'views', 'isRented', 'createdAt'])
+            && (request.resource.data.status == resource.data.status
+                || (request.resource.data.status == 'sold' && resource.data.isRented == false))
+            && validBookMedia())
+        // Any active signed-in user may bump views by exactly 1, nothing else.
+        || (isActive()
+            && changedKeys().hasOnly(['views'])
+            && request.resource.data.views == resource.data.views + 1);
+
+      // Owners cannot delete a book that is out on an active rental.
+      allow delete: if isAdmin() || (isActive() && isOwner() && resource.data.isRented == false);
+    }
+
+    // ---------- bookImages (full-size photos, id `${bookId}_${index}`) ----------
+    match /bookImages/{imageId} {
+      allow read: if isSignedIn();
+
+      allow create: if isActive()
+        && isVerified()
+        && request.resource.data.ownerId == request.auth.uid
+        && imageId.matches('^' + request.resource.data.bookId + '_[0-2]$')
+        && request.resource.data.data.size() <= 300000
+        && request.resource.data.thumb.size() <= 40000;
+
+      allow update: if isActive()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.bookId == resource.data.bookId
+        && request.resource.data.data.size() <= 300000
+        && request.resource.data.thumb.size() <= 40000;
+
+      allow delete: if isAdmin() || (isActive() && resource.data.ownerId == request.auth.uid);
+    }
+
+    // ---------- rentals ----------
+    match /rentals/{rentalId} {
+      function bookIsRentableBy(bookId, ownerId) {
+        let book = get(/databases/$(database)/documents/books/$(bookId)).data;
+        return book.ownerId == ownerId
+          && book.status == 'approved'
+          && book.isForRent == true
+          && book.isRented == false;
+      }
+
+      allow read: if isSignedIn()
+        && (resource.data.renterId == request.auth.uid
+            || resource.data.ownerId == request.auth.uid
+            || isAdmin());
+
+      // Renter creates a request for an approved, rentable, not-rented book they don't own.
+      allow create: if isActive()
+        && isVerified()
+        && request.resource.data.renterId == request.auth.uid
+        && request.resource.data.status == 'requested'
+        && request.resource.data.renterId != request.resource.data.ownerId
+        && bookIsRentableBy(request.resource.data.bookId, request.resource.data.ownerId);
+
+      // Status changes and penalty fields are admin-only.
+      allow update, delete: if isAdmin();
+    }
+  }
+}
