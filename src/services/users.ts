@@ -2,6 +2,7 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -75,6 +76,11 @@ export async function listUsers(): Promise<AppUser[]> {
   return snap.docs.map((d) => fromSnap<AppUser>(d));
 }
 
+export async function getUser(uid: string): Promise<AppUser | null> {
+  const snap = await getDoc(doc(usersCol, uid));
+  return snap.exists() ? fromSnap<AppUser>(snap) : null;
+}
+
 export function setUserStatus(uid: string, status: UserStatus) {
   return updateDoc(doc(usersCol, uid), { status });
 }
@@ -83,23 +89,30 @@ export function setUserStatus(uid: string, status: UserStatus) {
 
 /**
  * Deletes the user's books, their photos and the user doc. Caller then deletes the auth user.
- * Refuses while the user has an active rental (as renter or owner) so deposits aren't lost.
+ * Refuses while the user has an active rental or open order, so deposits and payments aren't lost.
  */
 export async function deleteMyData(uid: string): Promise<void> {
   const rentals = collection(db, 'rentals');
-  const [asRenter, asOwner, books] = await Promise.all([
+  const orders = collection(db, 'orders');
+  const [asRenter, asOwner, asBuyer, asSeller, books] = await Promise.all([
     getDocs(query(rentals, where('renterId', '==', uid), where('status', '==', 'active'), limit(1))),
     getDocs(query(rentals, where('ownerId', '==', uid), where('status', '==', 'active'), limit(1))),
+    getDocs(query(orders, where('buyerId', '==', uid), where('status', 'in', ['new', 'confirmed']), limit(1))),
+    getDocs(query(orders, where('sellerId', '==', uid), where('status', '==', 'confirmed'), limit(1))),
     getDocs(query(collection(db, 'books'), where('ownerId', '==', uid))),
   ]);
   if (!asRenter.empty || !asOwner.empty) {
     throw new Error('You have an active rental. Return the book (or get yours back) before deleting your account.');
+  }
+  if (!asBuyer.empty || !asSeller.empty) {
+    throw new Error('You have an open order. Complete or cancel it before deleting your account.');
   }
 
   const batch = writeBatch(db);
   books.forEach((snap) => {
     const book = fromSnap<Book>(snap);
     batch.delete(snap.ref);
+    batch.delete(doc(db, 'bookContacts', book.id));
     for (let i = 0; i < (book.imageCount ?? 0); i++) batch.delete(doc(db, 'bookImages', `${book.id}_${i}`));
   });
   batch.delete(doc(usersCol, uid));

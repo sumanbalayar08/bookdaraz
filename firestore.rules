@@ -99,23 +99,43 @@ service cloud.firestore {
         && request.resource.data.isFeatured == false
         && request.resource.data.views == 0
         && request.resource.data.isRented == false
+        && request.resource.data.get('isReserved', false) == false
         && validBookMedia();
 
       allow update: if isAdmin()
         // Owner edit: cannot touch moderation/system fields; status may only move to 'sold'.
         || (isActive()
             && isOwner()
-            && !changedKeys().hasAny(['ownerId', 'isFeatured', 'views', 'isRented', 'createdAt'])
+            && !changedKeys().hasAny(['ownerId', 'isFeatured', 'views', 'isRented', 'isReserved', 'createdAt'])
             && (request.resource.data.status == resource.data.status
-                || (request.resource.data.status == 'sold' && resource.data.isRented == false))
+                || (request.resource.data.status == 'sold' && resource.data.isRented == false
+                    && resource.data.get('isReserved', false) == false))
             && validBookMedia())
         // Any active signed-in user may bump views by exactly 1, nothing else.
         || (isActive()
             && changedKeys().hasOnly(['views'])
             && request.resource.data.views == resource.data.views + 1);
 
-      // Owners cannot delete a book that is out on an active rental.
-      allow delete: if isAdmin() || (isActive() && isOwner() && resource.data.isRented == false);
+      // Owners cannot delete a book that is out on a rental or reserved for a buyer.
+      allow delete: if isAdmin()
+        || (isActive() && isOwner() && resource.data.isRented == false && resource.data.get('isReserved', false) == false);
+    }
+
+    // ---------- bookContacts (seller phone numbers, id = bookId) ----------
+    match /bookContacts/{bookId} {
+      // `resource == null` lets owners open and delete old listings that have no contact doc yet.
+      allow get: if isAdmin() || (isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid));
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin()
+        || (isActive()
+            && request.resource.data.keys().hasOnly(['ownerId', 'phone'])
+            && request.resource.data.phone is string
+            && request.resource.data.phone.size() <= 20
+            && request.resource.data.ownerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/books/$(bookId)).data.ownerId == request.auth.uid);
+
+      allow delete: if isAdmin() || (isActive() && (resource == null || resource.data.ownerId == request.auth.uid));
     }
 
     // ---------- bookImages (full-size photos, id `${bookId}_${index}`) ----------
@@ -146,7 +166,8 @@ service cloud.firestore {
         return book.ownerId == ownerId
           && book.status == 'approved'
           && book.isForRent == true
-          && book.isRented == false;
+          && book.isRented == false
+          && book.get('isReserved', false) == false;
       }
 
       allow read: if isSignedIn()
@@ -164,6 +185,68 @@ service cloud.firestore {
 
       // Status changes and penalty fields are admin-only.
       allow update, delete: if isAdmin();
+    }
+
+    // ---------- orders (buying a book) ----------
+    match /orders/{orderId} {
+      function isBuyer() {
+        return isSignedIn() && resource.data.buyerId == request.auth.uid;
+      }
+
+      // The order must copy the live book, so a buyer cannot set their own price or seller.
+      function matchesBook(order) {
+        let book = get(/databases/$(database)/documents/books/$(order.bookId)).data;
+        return book.status == 'approved'
+          && book.isForSale == true
+          && book.isRented == false
+          && book.get('isReserved', false) == false
+          && order.sellerId == book.ownerId
+          && order.sellerName == book.ownerName
+          && order.bookTitle == book.title
+          && order.bookImage == book.thumbnail
+          && order.price == book.salePrice;
+      }
+
+      // Sellers see an order only once admin has handled it.
+      allow read: if isAdmin()
+        || isBuyer()
+        || (isSignedIn()
+            && resource.data.sellerId == request.auth.uid
+            && resource.data.status in ['confirmed', 'completed', 'cancelled']);
+
+      allow create: if isActive()
+        && isVerified()
+        && request.resource.data.keys().hasOnly(['bookId', 'bookTitle', 'bookImage', 'price', 'buyerId', 'buyerName',
+                                                 'sellerId', 'sellerName', 'status', 'createdAt', 'updatedAt'])
+        && request.resource.data.buyerId == request.auth.uid
+        && request.resource.data.buyerName == get(userPath()).data.name
+        && request.resource.data.sellerId != request.auth.uid
+        && request.resource.data.status == 'new'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && matchesBook(request.resource.data);
+
+      allow update: if isAdmin()
+        // Buyer chooses or changes the pickup area until admin confirms.
+        || (isActive()
+            && isBuyer()
+            && resource.data.status == 'new'
+            && changedKeys().hasOnly(['pickupDistrict', 'pickupArea', 'updatedAt'])
+            && request.resource.data.pickupDistrict is string
+            && request.resource.data.pickupDistrict.size() > 0
+            && request.resource.data.pickupDistrict.size() <= 40
+            && request.resource.data.pickupArea is string
+            && request.resource.data.pickupArea.size() > 1
+            && request.resource.data.pickupArea.size() <= 60)
+        // Buyer cancels before paying. After that admin cancels, so refunds are never missed.
+        || (isActive()
+            && isBuyer()
+            && resource.data.status == 'new'
+            && resource.data.get('paymentReceived', false) == false
+            && changedKeys().hasOnly(['status', 'updatedAt'])
+            && request.resource.data.status == 'cancelled');
+
+      allow delete: if isAdmin();
     }
   }
 }

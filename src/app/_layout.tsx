@@ -58,6 +58,9 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="book/[id]" />
         <Stack.Screen name="book/edit/[id]" />
+        <Stack.Screen name="order/confirm/[bookId]" />
+        <Stack.Screen name="order/[id]" />
+        <Stack.Screen name="profile/orders" />
         <Stack.Screen name="profile/settings" />
         <Stack.Screen name="profile/listed" />
         <Stack.Screen name="profile/rented" />

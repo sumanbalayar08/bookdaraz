@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -18,12 +19,14 @@ import {
 
 import { buildKeywords, parseSearch } from '@/lib/keywords';
 import { db } from '@/lib/firebase';
-import type { Book, BookCondition, BookImage, BookStatus } from '@/types';
+import type { Book, BookCondition, BookImage, BookLevel, BookStatus } from '@/types';
 
 import { fromSnap, stripUndefined } from './firestore';
 
 const booksCol = collection(db, 'books');
 const imagesCol = collection(db, 'bookImages');
+/** Seller phone numbers, readable only by the seller and admin. Doc id = book id. */
+const contactsCol = collection(db, 'bookContacts');
 
 export const PAGE_SIZE = 20;
 export const MAX_PHOTOS = 3;
@@ -42,6 +45,8 @@ export interface BookInput {
   categoryName: string;
   description: string;
   condition: BookCondition;
+  level: BookLevel;
+  university?: string;
   salePrice: number;
   isForSale: boolean;
   isForRent: boolean;
@@ -52,7 +57,8 @@ export interface BookInput {
   area: string;
 }
 
-function bookFields(input: BookInput, photos: Photo[]) {
+/** Everything stored on the public book doc; the phone number is deliberately left out. */
+function bookFields({ contactPhone: _private, ...input }: BookInput, photos: Photo[]) {
   const title = input.title.trim();
   const author = input.author.trim();
   return stripUndefined({
@@ -86,11 +92,13 @@ export async function createBook(input: BookInput, photos: Photo[], owner: { id:
     ownerId: owner.id,
     ownerName: owner.name,
     isRented: false,
+    isReserved: false,
     status: 'pending' satisfies BookStatus,
     isFeatured: false,
     views: 0,
     createdAt: serverTimestamp(),
   });
+  batch.set(doc(contactsCol, ref.id), { ownerId: owner.id, phone: input.contactPhone });
   photos.forEach((p, index) => {
     batch.set(imageRef(ref.id, index), { bookId: ref.id, ownerId: owner.id, index, data: p.data, thumb: p.thumb });
   });
@@ -104,7 +112,8 @@ export async function updateBook(book: Book, input: BookInput, photos: Photo[], 
   const fields = bookFields(input, photos);
   // Turning rent off must clear rent fields that stripUndefined would otherwise leave behind.
   const clears = input.isForRent ? {} : { rentFee: null, rentPeriodDays: null, deposit: null };
-  batch.update(doc(booksCol, book.id), { ...fields, ...clears });
+  batch.update(doc(booksCol, book.id), { ...fields, ...clears, university: input.university ?? null, contactPhone: deleteField() });
+  batch.set(doc(contactsCol, book.id), { ownerId: book.ownerId, phone: input.contactPhone });
 
   photos.forEach((p, index) => {
     if (original[index]?.data === p.data) return;
@@ -117,6 +126,7 @@ export async function updateBook(book: Book, input: BookInput, photos: Photo[], 
 export async function deleteBook(book: Pick<Book, 'id' | 'imageCount'>) {
   const batch = writeBatch(db);
   batch.delete(doc(booksCol, book.id));
+  batch.delete(doc(contactsCol, book.id));
   for (let i = 0; i < Math.max(book.imageCount ?? 0, 0); i++) batch.delete(imageRef(book.id, i));
   await batch.commit();
 }
@@ -135,6 +145,13 @@ export async function listMyBooks(uid: string): Promise<Book[]> {
 export async function getBook(id: string): Promise<Book | null> {
   const snap = await getDoc(doc(booksCol, id));
   return snap.exists() ? fromSnap<Book>(snap) : null;
+}
+
+/** Seller's number. Only the seller and admin may read it; falls back to the old public field. */
+export async function getSellerPhone(bookId: string): Promise<string> {
+  const contact = await getDoc(doc(contactsCol, bookId));
+  if (contact.exists()) return String(contact.data().phone ?? '');
+  return (await getBook(bookId))?.contactPhone ?? '';
 }
 
 export async function getBookPhotos(book: Pick<Book, 'id' | 'imageCount'>): Promise<Photo[]> {
@@ -229,6 +246,22 @@ export async function listRecentBooks(count = 50) {
 
 export function setBookStatus(bookId: string, status: BookStatus) {
   return updateDoc(doc(booksCol, bookId), { status, updatedAt: serverTimestamp() });
+}
+
+/** Moves seller numbers on old listings into the private collection. Returns how many were moved. */
+export async function hideOldSellerPhones(): Promise<number> {
+  let moved = 0;
+  for (;;) {
+    const snap = await getDocs(query(booksCol, where('contactPhone', '>', ''), limit(100)));
+    if (snap.empty) return moved;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      batch.set(doc(contactsCol, d.id), { ownerId: d.data().ownerId, phone: d.data().contactPhone });
+      batch.update(d.ref, { contactPhone: deleteField() });
+    });
+    await batch.commit();
+    moved += snap.size;
+  }
 }
 
 export function setBookFeatured(bookId: string, isFeatured: boolean) {

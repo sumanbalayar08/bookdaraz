@@ -16,21 +16,23 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
-import { BookPlaceholder, WhatsAppIcon } from '@/components/svg';
+import { BookPlaceholder } from '@/components/svg';
 import { Text } from '@/components/Text';
 import { VerifyEmailBanner } from '@/components/VerifyEmail';
 import { Badge, Button, EmptyState, ErrorState, InfoNotice, LoadingView, Row } from '@/components/ui';
 import { categoryMeta, categoryName } from '@/constants/categories';
 import { locationLabel } from '@/constants/districts';
 import { BOOK_STATUS, conditionLabel } from '@/constants/labels';
+import { levelKey, universityName } from '@/constants/levels';
 import { colors } from '@/constants/theme';
 import { useAuth, useProfile } from '@/hooks/useAuth';
 import { useBookActions } from '@/hooks/useBookActions';
 import { useLanguage } from '@/i18n';
 import { formatNPR } from '@/lib/format';
-import { telUrl, whatsappUrl } from '@/lib/phone';
-import { getBook, getBookPhotos, recordView, type Photo } from '@/services/books';
+import { telUrl } from '@/lib/phone';
+import { getBook, getBookPhotos, getSellerPhone, recordView, type Photo } from '@/services/books';
 import { errorMessage } from '@/services/firestore';
+import { canBuy, findOpenOrder } from '@/services/orders';
 import { hasOpenRequest, requestRental } from '@/services/rentals';
 import type { Book } from '@/types';
 
@@ -105,12 +107,13 @@ export default function BookDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { lang, t } = useLanguage();
   const profile = useProfile();
-  const { emailVerified } = useAuth();
+  const { emailVerified, isAdmin } = useAuth();
   const insets = useSafeAreaInsets();
   const [book, setBook] = useState<Book | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [openOrderId, setOpenOrderId] = useState<string | null>(null);
   const [requested, setRequested] = useState(false);
   const [requesting, setRequesting] = useState(false);
 
@@ -123,12 +126,14 @@ export default function BookDetailScreen() {
       setLoading(false);
       if (!b) return;
       if (b.status === 'approved' && b.ownerId !== profile.id) recordView(b.id);
-      const [p, open] = await Promise.all([
+      const [p, open, orderId] = await Promise.all([
         getBookPhotos(b),
         b.isForRent && b.ownerId !== profile.id ? hasOpenRequest(profile.id, b.id) : Promise.resolve(false),
+        b.isForSale && b.ownerId !== profile.id ? findOpenOrder(profile.id, b.id) : Promise.resolve(null),
       ]);
       setPhotos(p);
       setRequested(open);
+      setOpenOrderId(orderId);
     } catch (e) {
       setError(errorMessage(e));
       setLoading(false);
@@ -159,7 +164,17 @@ export default function BookDetailScreen() {
     }
   };
 
-  const open = (url: string) => Linking.openURL(url).catch(() => Alert.alert(t('common.cannotOpenTitle'), t('common.cannotOpen')));
+  // Admin only: buyers never see the seller's number.
+  const callSeller = async () => {
+    if (!book) return;
+    try {
+      const phone = await getSellerPhone(book.id);
+      if (phone) await Linking.openURL(telUrl(phone));
+      else Alert.alert('No phone number for this seller');
+    } catch (e) {
+      Alert.alert('Could not call', errorMessage(e));
+    }
+  };
 
   if (loading) return <LoadingView />;
 
@@ -179,14 +194,16 @@ export default function BookDetailScreen() {
   }
 
   const isOwner = book.ownerId === profile.id;
-  const canContact = !isOwner && book.status === 'approved';
+  const showBuyBar = !isOwner && book.isForSale && (book.status === 'approved' || !!openOrderId);
+  const level = levelKey(book.level);
+  const university = universityName(book, lang);
   const cat = categoryMeta(book.categoryId);
   const place = locationLabel(book, lang);
   const catName = categoryName(book.categoryId, book.categoryName, lang);
 
   return (
     <View className="flex-1 bg-white">
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: canContact || isOwner ? 120 : 40 }}>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: showBuyBar || isOwner ? 120 : 40 }}>
         <Gallery book={book} photos={photos} topInset={insets.top} />
 
         {/* Content sheet overlaps the image slightly */}
@@ -195,7 +212,10 @@ export default function BookDetailScreen() {
             <Badge label={catName} tone="teal" />
             {book.isFeatured && <Badge label={t('book.featured')} tone="amber" />}
             {isOwner && <Badge label={t(BOOK_STATUS[book.status].key)} tone={BOOK_STATUS[book.status].tone} />}
+            {level && book.level !== 'none' && <Badge label={t(level)} tone="blue" />}
+            {!!university && <Badge label={university} tone="blue" />}
             {book.isRented && <Badge label={t('book.currentlyRented')} tone="amber" />}
+            {book.isReserved && <Badge label={t('order.reserved')} tone="amber" />}
           </View>
           <Text className="mt-3 text-2xl font-extrabold leading-8 tracking-tight text-gray-900">{book.title}</Text>
           <Text className="mt-1 text-[15px] text-gray-500">
@@ -226,10 +246,10 @@ export default function BookDetailScreen() {
                 {isOwner ? t('book.you') : book.ownerName}
               </Text>
             </View>
-            {canContact && (
+            {isAdmin && !isOwner && (
               <Pressable
                 accessibilityLabel={t('book.callSeller')}
-                onPress={() => open(telUrl(book.contactPhone))}
+                onPress={callSeller}
                 className="h-10 w-10 items-center justify-center rounded-full bg-primary-50 active:opacity-70">
                 <Ionicons name="call" size={18} color={colors.primary} />
               </Pressable>
@@ -250,7 +270,9 @@ export default function BookDetailScreen() {
                   <InfoNotice text={t('common.offlineNotice')} />
                 </View>
                 {!isOwner &&
-                  (book.isRented ? (
+                  (book.isReserved ? (
+                    <Text className="mt-3 text-center text-sm font-semibold text-amber-700">{t('order.reserved')}</Text>
+                  ) : book.isRented ? (
                     <Text className="mt-3 text-center text-sm font-semibold text-amber-700">{t('book.rentedLater')}</Text>
                   ) : requested ? (
                     <View className="mt-3 flex-row items-center justify-center rounded-xl bg-white py-3">
@@ -288,31 +310,27 @@ export default function BookDetailScreen() {
       </View>
 
       {/* Sticky bottom bar */}
-      {canContact && (
+      {showBuyBar && (
         <View
           className="absolute bottom-0 left-0 right-0 border-t border-gray-100 bg-white px-5 pt-3 shadow-lg shadow-black/10"
           style={{ paddingBottom: Math.max(insets.bottom, 12), elevation: 12 }}>
           <View className="w-full max-w-3xl flex-row items-center self-center">
             <View className="mr-3 flex-1">
-              <Text className="text-[11px] text-gray-500">{book.isForSale ? t('book.price') : t('book.rent')}</Text>
+              <Text className="text-[11px] text-gray-500">{t('book.price')}</Text>
               <Text className="text-xl font-extrabold text-gray-900" numberOfLines={1}>
-                {book.isForSale ? formatNPR(book.salePrice) : t('book.feePerDays', { fee: formatNPR(book.rentFee ?? 0), days: book.rentPeriodDays ?? 0 })}
+                {formatNPR(book.salePrice)}
               </Text>
             </View>
-            <Pressable
-              accessibilityLabel={t('book.callSeller')}
-              onPress={() => open(telUrl(book.contactPhone))}
-              className="mr-2.5 h-12 w-12 items-center justify-center rounded-xl border border-gray-200 active:bg-gray-50">
-              <Ionicons name="call-outline" size={20} color={colors.text} />
-            </Pressable>
-            <Pressable
-              accessibilityLabel={t('book.whatsappChat')}
-              onPress={() => open(whatsappUrl(book.contactPhone, t('book.whatsappMsg', { title: book.title })))}
-              className="h-12 flex-row items-center justify-center rounded-xl px-5 active:opacity-90"
-              style={{ backgroundColor: '#25D366' }}>
-              <WhatsAppIcon size={18} />
-              <Text className="ml-2 text-[15px] font-bold text-white">WhatsApp</Text>
-            </Pressable>
+            {openOrderId ? (
+              <Button title={t('order.view')} icon="bag-check-outline" onPress={() => router.push({ pathname: '/order/[id]', params: { id: openOrderId } })} />
+            ) : (
+              <Button
+                title={canBuy(book) ? t('order.buy') : t(book.isReserved ? 'order.reserved' : 'book.currentlyRented')}
+                icon={canBuy(book) ? 'bag-handle-outline' : undefined}
+                disabled={!canBuy(book)}
+                onPress={() => router.push({ pathname: '/order/confirm/[bookId]', params: { bookId: book.id } })}
+              />
+            )}
           </View>
         </View>
       )}

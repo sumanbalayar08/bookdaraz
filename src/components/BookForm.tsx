@@ -7,12 +7,13 @@ import { z } from 'zod';
 
 import { districtName } from '@/constants/districts';
 import { CONDITIONS } from '@/constants/labels';
+import { hasUniversity, LEVELS, UNIVERSITIES } from '@/constants/levels';
 import { colors } from '@/constants/theme';
 import { useCategories } from '@/hooks/useCategories';
 import { useLanguage, useT } from '@/i18n';
 import { formatNPR } from '@/lib/format';
 import type { BookInput, Photo } from '@/services/books';
-import type { Book } from '@/types';
+import type { Book, BookLevel } from '@/types';
 
 import { CategoryChips } from './CategoryChips';
 import { DistrictPicker } from './DistrictPicker';
@@ -37,6 +38,8 @@ const makeSchema = (t: T) =>
       categoryId: z.string().min(1, t('form.err.category')),
       description: z.string().trim().min(10, t('form.err.description')).max(1000),
       condition: z.enum(['new', 'like_new', 'good', 'fair']),
+      level: z.string().min(1, t('form.err.level')),
+      university: z.string(),
       salePrice: money(t('book.price'), t),
       isForSale: z.boolean(),
       isForRent: z.boolean(),
@@ -51,6 +54,9 @@ const makeSchema = (t: T) =>
         .refine((v) => /^(\+?977)?9[78]\d{8}$/.test(v.replace(/[\s-]/g, '')), t('form.err.phone')),
     })
     .superRefine((v, ctx) => {
+      if (hasUniversity(v.level) && !v.university) {
+        ctx.addIssue({ code: 'custom', path: ['university'], message: t('form.err.university') });
+      }
       if (!v.isForSale && !v.isForRent) {
         ctx.addIssue({ code: 'custom', path: ['isForRent'], message: t('form.err.saleOrRent') });
       }
@@ -70,11 +76,13 @@ type FormValues = z.input<ReturnType<typeof makeSchema>>;
 interface BookFormProps {
   initial?: Book;
   initialPhotos?: Photo[];
+  /** Seller's saved number; kept apart from the book because it is private. */
+  initialPhone?: string;
   submitLabel: string;
   onSubmit: (input: BookInput, photos: Photo[]) => Promise<void>;
 }
 
-export function BookForm({ initial, initialPhotos = [], submitLabel, onSubmit }: BookFormProps) {
+export function BookForm({ initial, initialPhotos = [], initialPhone = '', submitLabel, onSubmit }: BookFormProps) {
   const { lang, t } = useLanguage();
   const schema = useMemo(() => makeSchema(t), [t]);
   const { categories } = useCategories();
@@ -94,6 +102,8 @@ export function BookForm({ initial, initialPhotos = [], submitLabel, onSubmit }:
       categoryId: initial?.categoryId ?? '',
       description: initial?.description ?? '',
       condition: initial?.condition ?? 'good',
+      level: initial?.level ?? '',
+      university: initial?.university ?? '',
       salePrice: initial ? String(initial.salePrice) : '',
       isForSale: initial?.isForSale ?? true,
       isForRent: initial?.isForRent ?? false,
@@ -101,11 +111,12 @@ export function BookForm({ initial, initialPhotos = [], submitLabel, onSubmit }:
       rentPeriodDays: initial?.rentPeriodDays != null ? String(initial.rentPeriodDays) : '',
       district: initial?.district ?? '',
       area: initial?.area ?? '',
-      contactPhone: initial?.contactPhone ?? '',
+      contactPhone: initialPhone,
     },
   });
 
   const isForRent = useWatch({ control, name: 'isForRent' });
+  const level = useWatch({ control, name: 'level' });
   const salePrice = useWatch({ control, name: 'salePrice' });
 
   const submit = handleSubmit(async (v) => {
@@ -123,6 +134,8 @@ export function BookForm({ initial, initialPhotos = [], submitLabel, onSubmit }:
         categoryName: category?.name ?? initial?.categoryName ?? '',
         description: v.description,
         condition: v.condition,
+        level: v.level as BookLevel,
+        university: hasUniversity(v.level) ? v.university : undefined,
         salePrice: Number(v.salePrice),
         isForSale: v.isForSale,
         isForRent: v.isForRent,
@@ -167,6 +180,42 @@ export function BookForm({ initial, initialPhotos = [], submitLabel, onSubmit }:
             </View>
           )}
         />
+
+        <Text className="mb-1.5 text-sm font-medium text-gray-700">{t('form.level')}</Text>
+        <Controller
+          control={control}
+          name="level"
+          render={({ field }) => (
+            <View className="mb-4">
+              <View className="flex-row flex-wrap gap-y-2">
+                {LEVELS.map((l) => (
+                  <Chip key={l.value} label={t(l.key)} selected={field.value === l.value} onPress={() => field.onChange(l.value)} />
+                ))}
+              </View>
+              {errors.level && <Text className="mt-1 text-xs text-red-600">{errors.level.message}</Text>}
+            </View>
+          )}
+        />
+
+        {hasUniversity(level) && (
+          <>
+            <Text className="mb-1.5 text-sm font-medium text-gray-700">{t('form.university')}</Text>
+            <Controller
+              control={control}
+              name="university"
+              render={({ field }) => (
+                <View className="mb-4">
+                  <View className="flex-row flex-wrap gap-y-2">
+                    {UNIVERSITIES.map((u) => (
+                      <Chip key={u.id} label={u[lang]} selected={field.value === u.id} onPress={() => field.onChange(u.id)} />
+                    ))}
+                  </View>
+                  {errors.university && <Text className="mt-1 text-xs text-red-600">{errors.university.message}</Text>}
+                </View>
+              )}
+            />
+          </>
+        )}
 
         <Text className="mb-1.5 text-sm font-medium text-gray-700">{t('form.condition')}</Text>
         <Controller

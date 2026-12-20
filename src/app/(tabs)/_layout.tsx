@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FONTS } from '@/components/Text';
 import { colors } from '@/constants/theme';
 import { useAuth } from '@/hooks/useAuth';
+import { useNewOrderCount } from '@/hooks/useNewOrderCount';
 import { useT } from '@/i18n';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
@@ -38,6 +39,7 @@ function SellIcon({ focused }: { color: ColorValue; size: number; focused: boole
 export default function TabsLayout() {
   const t = useT();
   const { isAdmin } = useAuth();
+  const newOrders = useNewOrderCount(isAdmin);
   // Size the bar from the real bottom inset (home indicator / Android gesture bar) instead of per-OS guesses.
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(insets.bottom, 10);
@@ -68,6 +70,7 @@ export default function TabsLayout() {
         options={{
           title: 'Admin',
           href: isAdmin ? undefined : null,
+          tabBarBadge: newOrders || undefined,
           tabBarIcon: tabIcon('shield-checkmark-outline', 'shield-checkmark'),
         }}
       />

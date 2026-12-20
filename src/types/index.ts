@@ -22,6 +22,7 @@ export interface Category {
 }
 
 export type BookCondition = 'new' | 'like_new' | 'good' | 'fair';
+export type BookLevel = 'school' | 'plus2' | 'bachelor' | 'master' | 'phd' | 'none';
 export type BookStatus = 'pending' | 'approved' | 'rejected' | 'sold';
 
 export interface Book {
@@ -37,6 +38,10 @@ export interface Book {
   categoryName: string;
   description: string;
   condition: BookCondition;
+  /** Study level. Missing on listings made before levels existed. */
+  level?: BookLevel;
+  /** University id (see constants/levels); only for bachelor level and above. */
+  university?: string | null;
   salePrice: number;
   isForSale: boolean;
   isForRent: boolean;
@@ -44,11 +49,14 @@ export interface Book {
   rentPeriodDays?: number;
   deposit?: number;
   isRented: boolean;
+  /** Set by admin while a confirmed order is waiting for handover. */
+  isReserved?: boolean;
   /** Small JPEG data URI (~10KB) of the cover, shown on cards. */
   thumbnail: string;
   /** Number of full-size photos in `bookImages` (0–3). */
   imageCount: number;
-  contactPhone: string;
+  /** @deprecated Old listings only. Seller numbers now live in `bookContacts` (owner and admin only). */
+  contactPhone?: string;
   /** District id (see constants/districts). Missing on listings made before locations existed. */
   district?: string;
   /** Optional neighbourhood or town, free text. */
@@ -102,6 +110,35 @@ export interface Rental extends RentalPayments {
   appShare?: number;
   ownerShare?: number;
   createdAt: Timestamp;
+}
+
+export type OrderStatus = 'new' | 'confirmed' | 'completed' | 'cancelled';
+
+/** A buy order. The buyer pays BookDaraz; admin arranges the handover and pays the seller. */
+export interface Order {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  /** Cover thumbnail data URI, copied at order time. */
+  bookImage: string;
+  price: number;
+  buyerId: string;
+  buyerName: string;
+  sellerId: string;
+  sellerName: string;
+  status: OrderStatus;
+  /** Self-pickup area the buyer asked for. Missing until they choose one. */
+  pickupDistrict?: string;
+  pickupArea?: string;
+  /** Final meeting details, set by admin when confirming. */
+  meetingPlace?: string;
+  meetingTime?: string;
+  paymentReceived?: boolean;
+  /** Only meaningful on a cancelled order that had been paid. */
+  refunded?: boolean;
+  confirmedAt?: Timestamp;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
 }
 
 export interface Banner {

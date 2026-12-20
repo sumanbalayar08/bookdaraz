@@ -1,5 +1,5 @@
 import type { TKey } from '@/i18n';
-import type { BookCondition, BookStatus, RentalStatus } from '@/types';
+import type { BookCondition, BookStatus, OrderStatus, RentalStatus } from '@/types';
 
 type T = (key: TKey, vars?: Record<string, string | number>) => string;
 
@@ -27,6 +27,13 @@ export const RENTAL_STATUS: Record<RentalStatus, { key: TKey; tone: Tone }> = {
   active: { key: 'rstatus.active', tone: 'teal' },
   returned: { key: 'rstatus.returned', tone: 'gray' },
   rejected: { key: 'rstatus.rejected', tone: 'red' },
+};
+
+export const ORDER_STATUS: Record<OrderStatus, { key: TKey; tone: Tone }> = {
+  new: { key: 'ostatus.new', tone: 'amber' },
+  confirmed: { key: 'ostatus.confirmed', tone: 'teal' },
+  completed: { key: 'ostatus.completed', tone: 'green' },
+  cancelled: { key: 'ostatus.cancelled', tone: 'red' },
 };
 
 export const TONE_CLASSES: Record<Tone, { bg: string; text: string }> = {

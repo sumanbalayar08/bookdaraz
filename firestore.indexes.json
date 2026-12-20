@@ -461,6 +461,20 @@
           "order": "DESCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [
@@ -492,6 +506,11 @@
     {
       "collectionGroup": "users",
       "fieldPath": "photoURL",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "orders",
+      "fieldPath": "bookImage",
       "indexes": []
     }
   ]

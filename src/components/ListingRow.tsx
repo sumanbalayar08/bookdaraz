@@ -35,6 +35,7 @@ function ListingRowBase({ book, children, subtitle }: { book: Book; children?: R
             {book.isForSale && <Badge label={t('listing.sale')} tone="gray" />}
             {book.isForRent && <Badge label={t('book.rentTag')} tone="gray" />}
             {book.isRented && <Badge label={t('listing.rentedOut')} tone="amber" />}
+            {book.isReserved && <Badge label={t('listing.reserved')} tone="amber" />}
             {book.isFeatured && <Badge label={t('listing.featured')} tone="blue" />}
           </View>
         </View>

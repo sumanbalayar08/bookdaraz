@@ -61,6 +61,7 @@ export default function ProfileScreen() {
         </View>
 
         <View className="mt-4">
+          <MenuItem icon="bag-handle-outline" label={t('profile.orders')} href="/profile/orders" />
           <MenuItem icon="library-outline" label={t('profile.listed')} href="/profile/listed" />
           <MenuItem icon="book-outline" label={t('profile.rented')} href="/profile/rented" />
           <MenuItem icon="pricetag-outline" label={t('profile.sold')} href="/profile/sold" />

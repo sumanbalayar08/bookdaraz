@@ -34,7 +34,7 @@ export async function hasOpenRequest(uid: string, bookId: string): Promise<boole
 
 export async function requestRental(book: Book, renter: AppUser): Promise<void> {
   if (book.ownerId === renter.id) throw new Error('You cannot rent your own book.');
-  if (!book.isForRent || book.isRented || book.status !== 'approved') throw new Error('This book is not available for rent.');
+  if (!book.isForRent || book.isRented || book.isReserved || book.status !== 'approved') throw new Error('This book is not available for rent.');
   if (await hasOpenRequest(renter.id, book.id)) throw new Error('You already have an open request for this book.');
 
   await addDoc(rentalsCol, {
@@ -94,6 +94,7 @@ export async function approveRental(rental: Rental): Promise<void> {
     if (rentalSnap.data()?.status !== 'requested') throw new Error('This request was already handled.');
     if (!bookSnap.exists()) throw new Error('This book has been deleted.');
     if (bookSnap.data().isRented) throw new Error('This book is already rented to someone else.');
+    if (bookSnap.data().isReserved) throw new Error('This book is reserved for a buyer.');
 
     const start = new Date();
     tx.update(rentalRef, {

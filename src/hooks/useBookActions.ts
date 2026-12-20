@@ -9,6 +9,10 @@ import type { Book } from '@/types';
 export function useBookActions(onDone: () => void) {
   const t = useT();
   const confirmDelete = (book: Book) => {
+    if (book.isReserved) {
+      Alert.alert(t('actions.reservedTitle'), t('actions.reservedBody'));
+      return;
+    }
     if (book.isRented) {
       Alert.alert(t('actions.rentedTitle'), t('actions.rentedDelete'));
       return;
@@ -27,6 +31,10 @@ export function useBookActions(onDone: () => void) {
   };
 
   const confirmSold = (book: Book) => {
+    if (book.isReserved) {
+      Alert.alert(t('actions.reservedTitle'), t('actions.reservedBody'));
+      return;
+    }
     if (book.isRented) {
       Alert.alert(t('actions.rentedTitle'), t('actions.rentedSold'));
       return;
